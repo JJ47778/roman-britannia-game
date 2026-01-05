@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Roman Britannia Fort Simulator</title>
+<style>
+body { margin:0; overflow:hidden; }
+canvas { display:block; }
+#info { position:absolute; top:10px; left:10px; color:white; font-family:sans-serif; }
+#inventory { position:absolute; top:60px; left:10px; color:white; font-family:sans-serif; }
+#time { position:absolute; top:110px; left:10px; color:white; font-family:sans-serif; }
+#forthp { position:absolute; top:160px; left:10px; color:white; font-family:sans-serif; }
+</style>
+</head>
+<body>
+<div id="info">
+Centurion Orders: <span id="order">Standby</span><br>
+WASD = Move | Mouse = Look | E = Interact Fort | 1-Line 2-Wedge 3-Testudo
+</div>
+<div id="inventory">Supplies: <span id="supplies">0</span></div>
+<div id="time">Time: <span id="daytime">Morning</span></div>
+<div id="forthp">Fort HP: <span id="hp">100</span></div>
+
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.160.0/examples/js/controls/PointerLockControls.js"></script>
+<script>
+
+// ----- Scene Setup -----
+let scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb);
+let camera = new THREE.PerspectiveCamera(75, window.innerWidth/window.innerHeight, 0.1, 1000);
+let renderer = new THREE.WebGLRenderer({antialias:true});
+renderer.setSize(window.innerWidth, window.innerHeight);
+document.body.appendChild(renderer.domElement);
+
+// Lighting
+let directionalLight = new THREE.DirectionalLight(0xffffff,1);
+directionalLight.position.set(10,20,10);
+scene.add(directionalLight);
+let ambientLight = new THREE.AmbientLight(0x888888);
+scene.add(ambientLight);
+
+// Ground
+let ground = new THREE.Mesh(new THREE.PlaneGeometry(500,500), new THREE.MeshLambertMaterial({color:0x228B22}));
+ground.rotation.x=-Math.PI/2;
+scene.add(ground);
+
+// Trees
+function addTree(x,z){
+  let trunk=new THREE.Mesh(new THREE.CylinderGeometry(0.2,0.2,2), new THREE.MeshLambertMaterial({color:0x8B4513}));
+  trunk.position.set(x,1,z);
+  let leaves=new THREE.Mesh(new THREE.SphereGeometry(1), new THREE.MeshLambertMaterial({color:0x006400}));
+  leaves.position.set(x,2.5,z);
+  scene.add(trunk, leaves);
+}
+for(let i=0;i<50;i++) addTree(Math.random()*400-200, Math.random()*400-200);
+
+// ----- Fort Class -----
+class Fort {
+  constructor(x,z){
+    this.mesh=new THREE.Mesh(new THREE.BoxGeometry(12,6,12), new THREE.MeshLambertMaterial({color:0x8B4513}));
+    this.mesh.position.set(x,3,z);
+    scene.add(this.mesh);
+    this.hp=100;
+    this.shieldWall=false;
+    this.tasksCompleted=false;
+    this.upgradeLevel=0;
+  }
+  completeTasks(){
+    this.tasksCompleted=true;
+    this.mesh.material.color.set(0x00ffff);
+  }
+  repair(amount){
+    this.hp=Math.min(this.hp+amount,100);
+    this.mesh.material.color.set(0x8B4513);
+  }
+  raiseShieldWall(){
+    this.shieldWall=true;
+    this.mesh.material.color.set(0x0000ff);
+  }
+  takeDamage(amount){
+    this.hp-=amount;
+    if(this.hp<=0){
+      this.mesh.material.color.set(0xff0000);
+      this.shieldWall=false;
+    }
+    document.getElementById("hp").textContent=Math.max(0,Math.floor(this.hp));
+  }
+}
+let forts=[new Fort(30,30), new Fort(-50,50)];
+
+// ----- Soldier Class -----
+class Soldier {
+  constructor(x,z){
+    this.mesh=new THREE.Mesh(new THREE.BoxGeometry(1,2,1), new THREE.MeshLambertMaterial({color:0xaaaaaa}));
+    this.mesh.position.set(x,1,z);
+    scene.add(this.mesh);
+    this.speed=0.05;
+    this.walkCycle=0;
+    this.health=100;
+  }
+  update(order,target=null,fort=null,formation="line"){
+    // marching
+    if(order==="March" || order==="Attack"){
+      let dir=target?target.position.clone().sub(this.mesh.position):new THREE.Vector3(0,0,-1);
+      if(dir.length()>0.5){
+        dir.normalize();
+        this.mesh.position.add(dir.multiplyScalar(this.speed));
+        this.walkCycle+=0.1;
+        this.mesh.rotation.x=Math.sin(this.walkCycle)/10;
+      }
+    }
+    // defend
+    if(order==="Defend" && fort){
+      this.mesh.lookAt(fort.mesh.position);
+      fort.raiseShieldWall();
+    }
+    // formations
+    if(formation==="testudo") this.mesh.material.color.set(0x4444ff);
+    else if(formation==="wedge") this.mesh.material.color.set(0xffaa00);
+    else this.mesh.material.color.set(0xaaaaaa);
+  }
+}
+
+// ----- Cohort -----
+let soldiers=[];
+let formation="line";
+let rows=3,cols=4;
+for(let i=0;i<rows;i++){
+  for(let j=0;j<cols;j++){
+    let s=new Soldier(i*2,j*2);
+    s.mesh.lookAt(new THREE.Vector3(0,0,20));
+    soldiers.push(s);
+  }
+}
+
+// ----- Enemy -----
+let enemies=[];
+class Enemy{
+  constructor(x,z,type="infantry"){
+    this.mesh=new THREE.Mesh(new THREE.BoxGeometry(1,2,1), new THREE.MeshLambertMaterial({color:type==="infantry"?0xff0000:0x660000}));
+    this.mesh.position.set(x,1,z);
+    scene.add(this.mesh);
+    this.type=type;
+    this.hp=50;
+  }
+  moveToFort(fort){
+    let dir=fort.mesh.position.clone().sub(this.mesh.position);
+    if(dir.length()>1){
+      dir.normalize();
+      this.mesh.position.add(dir.multiplyScalar(0.02));
+    } else {
+      if(this.type==="infantry") fort.takeDamage(0.05);
+      else if(this.type==="siege") fort.takeDamage(0.2);
+    }
+  }
+}
+function spawnEnemySquad(){
+  for(let i=0;i<3;i++){
+    let type=i===2?"siege":"infantry";
+    let e=new Enemy(Math.random()*200-100,Math.random()*200-100,type);
+    enemies.push(e);
+  }
+}
+setInterval(spawnEnemySquad,20000);
+spawnEnemySquad();
+
+// ----- Centurion Orders -----
+let centurionOrders=["Standby","March","Attack","Defend"];
+let currentOrder="Standby";
+let orderElement=document.getElementById("order");
+setInterval(()=>{
+  currentOrder=centurionOrders[Math.floor(Math.random()*centurionOrders.length)];
+  orderElement.textContent=currentOrder;
+},10000);
+
+// ----- Player Controls -----
+let controls=new THREE.PointerLockControls(camera,document.body);
+soldiers[0].mesh.add(controls.getObject());
+document.body.addEventListener('click',()=>controls.lock());
+let moveForward=false,moveBackward=false,moveLeft=false,moveRight=false;
+document.addEventListener('keydown',e=>{
+  switch(e.code){
+    case'KeyW':moveForward=true;break;
+    case'KeyS':moveBackward=true;break;
+    case'KeyA':moveLeft=true;break;
+    case'KeyD':moveRight=true;break;
+    case'Digit1':formation="line";break;
+    case'Digit2':formation="wedge";break;
+    case'Digit3':formation="testudo";break;
+  }
+});
+document.addEventListener('keyup',e=>{
+  switch(e.code){
+    case'KeyW':moveForward=false;break;
+    case'KeyS':moveBackward=false;break;
+    case'KeyA':moveLeft=false;break;
+    case'KeyD':moveRight=false;break;
+  }
+});
+
+// ----- Inventory/Fort Interaction -----
+let supplies=0;
+let suppliesElement=document.getElementById("supplies");
+document.addEventListener('keydown',e=>{
+  if(e.code==='KeyE'){
+    forts.forEach(f=>{
+      let d=f.mesh.position.distanceTo(soldiers[0].mesh.position);
+      if(d<6 && !f.tasksCompleted){
+        f.completeTasks();
+        supplies+=5;
+        suppliesElement.textContent=supplies;
+        alert("Fort tasks completed! +5 supplies");
+      }
+    });
+  }
+});
+
+// ----- Day/Night Cycle -----
+let dayTime=0;
+let dayText=document.getElementById("daytime");
+function updateDayNight(delta){
+  dayTime+=delta/120;
+  if(dayTime>1) dayTime=0;
+  let angle=dayTime*Math.PI*2;
+  directionalLight.position.set(Math.sin(angle)*50,Math.cos(angle)*50,0);
+  directionalLight.intensity=Math.max(0.2,Math.cos(angle));
+  ambientLight.intensity=Math.max(0.2,Math.cos(angle)*0.5+0.5);
+  if(dayTime<0.25) scene.background.set(0x000033);
+  else if(dayTime<0.3) scene.background.set(0xffcc99);
+  else if(dayTime<0.75) scene.background.set(0x87ceeb);
+  else scene.background.set(0xff9900);
+  if(dayTime<0.25) dayText.textContent="Night";
+  else if(dayTime<0.5) dayText.textContent="Morning";
+  else if(dayTime<0.75) dayText.textContent="Day";
+  else dayText.textContent="Evening";
+}
+
+// ----- Animate -----
+let clock=new THREE.Clock();
+function animate(){
+  requestAnimationFrame(animate);
+  let delta=clock.getDelta();
+
+  // Update soldiers
+  soldiers.forEach(s=>{
+    if(currentOrder==="Defend"){
+      let nearestFort=forts.reduce((p,c)=>p.mesh.position.distanceTo(s.mesh.position)<c.mesh.position.distanceTo(s.mesh.position)?p:c);
+      s.update(currentOrder,null,nearestFort,formation);
+    } else s.update(currentOrder,enemies[0],null,formation);
+  });
+
+  // Update enemies
+  enemies.forEach(e=>{
+    let nearestFort=forts.reduce((p,c)=>p.mesh.position.distanceTo(e.mesh.position)<c.mesh.position.distanceTo(e.mesh.position)?p:c);
+    e.moveToFort(nearestFort);
+  });
+
+  // Player movement
+  let dir=new THREE.Vector3();
+  if(moveForward) dir.z-=0.1;
+  if(moveBackward) dir.z+=0.1;
+  if(moveLeft) dir.x-=0.1;
+  if(moveRight) dir.x+=0.1;
+  controls.moveRight(dir.x);
+  controls.moveForward(dir.z);
+
+  // Day/night
+  updateDayNight(delta);
+
+  renderer.render(scene,camera);
+}
+animate();
+
+window.addEventListener('resize',()=>{
+  camera.aspect=window.innerWidth/window.innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth,window.innerHeight);
+});
+
+</script>
+</body>
+</html>
